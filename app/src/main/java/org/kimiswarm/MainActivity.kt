@@ -4,6 +4,11 @@ import android.os.Bundle
 import android.os.Build
 import android.app.ActivityManager
 import android.content.Context
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import android.os.Environment
 import android.os.StatFs
 import androidx.activity.ComponentActivity
@@ -128,11 +133,54 @@ private fun MetricCard(title: String, value: String, detail: String) {
 
 @Composable
 private fun ModelsScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var report by remember { mutableStateOf<GgufReport?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val metadata = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        val name = if (nameIndex >= 0) cursor.getString(nameIndex) else "Selected model"
+                        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
+                        name to size
+                    } else "Selected model" to -1L
+                } ?: ("Selected model" to -1L)
+                report = GgufInspector.inspect(context.contentResolver, uri, metadata.first, metadata.second)
+                error = null
+            } catch (e: Exception) {
+                report = null
+                error = e.message ?: "Could not inspect this file."
+            }
+        }
+    }
     LazyColumn(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Model library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
-        item { MetricCard("Model discovery", "Planned", "Import from local files, USB storage and supported model registries.") }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Import a local model", fontWeight = FontWeight.Bold)
+                    Text("Choose a GGUF file from internal storage, USB storage or a document provider.")
+                    Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.FileOpen, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Select model file")
+                    }
+                    Text("The current inspector validates the GGUF header only; it does not yet run the model.")
+                }
+            }
+        }
+        if (error != null) item { MetricCard("Import result", "Could not inspect file", error!!) }
+        report?.let { model ->
+            item { MetricCard("Selected file", model.fileName, if (model.sizeBytes >= 0) String.format(Locale.US, "%.2f GB", model.sizeBytes / 1_073_741_824.0) else "File size unavailable") }
+            item { MetricCard("Container", model.status, "GGUF version ${model.version} · ${model.tensorCount} tensors · ${model.metadataCount} metadata entries") }
+            item { MetricCard("Compatibility", "Not yet verified", model.detail) }
+        }
+        item { Text("Runtime candidates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
         items(listOf("GGUF / llama.cpp", "ONNX Runtime", "ExecuTorch", "MLC / TVM", "Architecture-specific adapters")) {
-            ListItem(headlineContent = { Text(it) }, supportingContent = { Text("Backend candidate · compatibility not yet verified") }, leadingContent = { Icon(Icons.Default.Memory, null) })
+            ListItem(headlineContent = { Text(it) }, supportingContent = { Text("Backend candidate · installation and runtime tests pending") }, leadingContent = { Icon(Icons.Default.Memory, null) })
         }
     }
 }
